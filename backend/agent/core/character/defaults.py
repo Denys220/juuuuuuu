@@ -91,7 +91,7 @@ def build_pixopia() -> Character:
             EventReaction(event="like", emotion="happy", animation="nod", cooldown=15),
             EventReaction(event="gift", emotion="surprised", animation="wave", cooldown=10),
             EventReaction(event="viewer_join", emotion="curious", animation="look_at_camera", cooldown=20),
-            EventReaction(event="keyword", emotion="playful", animation="laugh", cooldown=30),
+            EventReaction(event="keyword", emotion="laughing", animation="laugh", cooldown=30),
         ],
         is_active=True,
     )

@@ -106,9 +106,14 @@ const state = {
   tab: "basic",
   chat: [],
   logs: [],
+  events: [],
   busy: false,
   lastReaction: null,
+  lastEvent: null,
   reactionMessage: "Привіт Pixopia",
+  eventUser: "Alex",
+  eventGift: "Rose",
+  eventMessage: "аніме",
 };
 
 const NAV = [
@@ -118,6 +123,7 @@ const NAV = [
   ["emotions", "Емоції"],
   ["animations", "Анімації"],
   ["chat", "Чат"],
+  ["events", "Події"],
   ["logs", "Логи"],
 ];
 
@@ -143,6 +149,10 @@ async function loadChat() {
 
 async function loadLogs() {
   try { state.logs = await api("/logs?limit=200"); } catch { state.logs = []; }
+}
+
+async function loadEvents() {
+  try { state.events = await api("/events"); } catch { state.events = []; }
 }
 
 async function saveCharacter(silent = false) {
@@ -309,7 +319,10 @@ function renderDashboard() {
         "Натисни TEST FULL REACTION, щоб прогнати весь конвеєр.");
 
   async function runReaction(testMessage) {
-    if (state.busy) return;
+    if (state.busy) {
+      toast("Зачекай — попередній тест ще виконується", true);
+      return;
+    }
     state.busy = true;
     try {
       const r = await api("/test/reaction", {
@@ -760,6 +773,138 @@ function renderChat() {
   ];
 }
 
+/* ---------------------------------------------------------- events page -- */
+const EVENT_BUTTONS = [
+  ["gift", "🎁 ПОДАРУНОК", "violet"],
+  ["follow", "➕ ПІДПИСКА", "primary"],
+  ["like", "❤️ ЛАЙК", ""],
+  ["viewer_join", "👋 ГЛЯДАЧ ЗАЙШОВ", ""],
+  ["keyword", "🔑 КЛЮЧОВЕ СЛОВО", ""],
+];
+
+const EVENT_LABELS = {
+  gift: "Подарунок", follow: "Підписка", like: "Лайк",
+  viewer_join: "Глядач зайшов", keyword: "Ключове слово", chat_message: "Повідомлення",
+};
+
+function renderEvents() {
+  const d = state.draft;
+  const reactions = d ? d.event_reactions : [];
+
+  const nameBox = h("input", { type: "text", "data-testid": "event-user-input", value: state.eventUser,
+    oninput: (e) => { state.eventUser = e.target.value; } });
+  const giftBox = h("input", { type: "text", "data-testid": "event-gift-input", value: state.eventGift,
+    oninput: (e) => { state.eventGift = e.target.value; } });
+  const msgBox = h("input", { type: "text", "data-testid": "event-message-input", value: state.eventMessage,
+    oninput: (e) => { state.eventMessage = e.target.value; } });
+
+  const r = state.lastEvent;
+  const result = state.busy
+    ? h("div", { class: "empty", "data-testid": "event-busy" }, "Обробляю подію — AI, аватар і голос у роботі…")
+    : r
+    ? h("div", {},
+        h("div", { class: "grid grid-3", "data-testid": "event-result" },
+          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ПОДІЯ"),
+            h("div", { class: "stat-value", "data-testid": "event-result-type" }, EVENT_LABELS[r.event] || r.event)),
+          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ТРИГЕР"),
+            h("div", { class: "stat-value", "data-testid": "event-result-trigger" }, r.trigger_text)),
+          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ОБРОБЛЕНО"),
+            h("div", { class: "stat-value" },
+              statusPill(r.handled ? "OK" : "SKIPPED", "event-result-handled"))),
+          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "EMOTION"),
+            h("div", { class: "stat-value", "data-testid": "event-result-emotion" },
+              r.handled ? r.response.emotion : (r.configured_emotion || "—"))),
+          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ANIMATION"),
+            h("div", { class: "stat-value", "data-testid": "event-result-animation" },
+              r.handled ? r.response.action : (r.configured_animation || "—"))),
+          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "VOICE / AVATAR"),
+            h("div", { class: "stat-value" },
+              statusPill(r.voice_status, "event-result-voice"), " ",
+              statusPill(r.avatar_status, "event-result-avatar")))),
+        r.handled && r.response && r.response.text
+          ? h("div", { class: "bubble assistant", style: "margin-top:14px;max-width:100%" },
+              h("div", { class: "who" }, "ВІДПОВІДЬ ПЕРСОНАЖА"),
+              h("div", { "data-testid": "event-result-text" }, r.response.text))
+          : h("div", { class: "muted", style: "margin-top:12px", "data-testid": "event-result-reason" },
+              r.reason || "AI-відповідь для цієї події вимкнена (response_enabled = false)."))
+    : h("div", { class: "empty", "data-testid": "event-result" },
+        "Натисни будь-яку подію — реакція візьметься з налаштувань у Character Studio → «Поведінка та події».");
+
+  async function fire(eventType) {
+    if (state.busy) {
+      toast("Зачекай — попередня подія ще обробляється", true);
+      return;
+    }
+    state.busy = true;
+    render();
+    try {
+      const res = await api("/events/simulate", {
+        method: "POST",
+        body: JSON.stringify({
+          event: eventType,
+          user_name: state.eventUser || "Viewer",
+          gift: state.eventGift || "Rose",
+          message: state.eventMessage || "",
+        }),
+      });
+      state.lastEvent = res;
+      state.busy = false;
+      await refresh();
+      toast(res.handled
+        ? `${EVENT_LABELS[eventType]} → ${res.response.emotion} / ${res.response.action}`
+        : res.reason, !res.handled);
+    } catch (e) {
+      state.busy = false;
+      render();
+      toast("Помилка події: " + e.message, true);
+    }
+  }
+
+  return [
+    h("div", { class: "card" },
+      h("h3", {}, "Симулятор подій стріму"),
+      h("div", { class: "muted", style: "margin-bottom:14px" },
+        "TikTok не підключений — події надходять звідси, але проходять той самий шлях: "
+        + "EventManager → налаштована реакція → AI Brain → аватар → голос → логи."),
+      h("div", { class: "grid grid-3" },
+        field("Ім'я глядача", nameBox),
+        field("Подарунок (для 🎁)", giftBox),
+        field("Текст / ключове слово", msgBox)),
+      h("div", { class: "btn-row" },
+        EVENT_BUTTONS.map(([id, label, cls]) => h("button", {
+          class: "btn " + cls, "data-testid": `event-fire-${id}`, disabled: state.busy,
+          onclick: () => fire(id),
+        }, label))),
+      h("div", { style: "margin-top:18px" }, result)),
+
+    h("div", { class: "card" },
+      h("h3", {}, "Налаштовані реакції"),
+      reactions.length
+        ? h("table", { "data-testid": "event-reactions-table" },
+            h("thead", {}, h("tr", {},
+              h("th", {}, "Подія"), h("th", {}, "Emotion"), h("th", {}, "Animation"),
+              h("th", {}, "AI відповідь"), h("th", {}, "Cooldown"))),
+            h("tbody", {}, reactions.map((x, i) => h("tr", { "data-testid": `event-reaction-row-${i}` },
+              h("td", {}, EVENT_LABELS[x.event] || x.event),
+              h("td", {}, x.emotion),
+              h("td", {}, x.animation),
+              h("td", {}, x.response_enabled ? "так" : "ні"),
+              h("td", {}, x.cooldown + " с")))))
+        : h("div", { class: "empty" }, "Реакції не налаштовані."),
+      h("div", { class: "muted", style: "margin-top:10px" },
+        "Змінити їх можна в Character Studio → «Поведінка та події».")),
+
+    h("div", { class: "card" },
+      h("h3", {}, "Останні події"),
+      state.events.length
+        ? h("div", { "data-testid": "event-feed" }, state.events.slice(0, 12).map((e) => h("div", { class: "log-line", "data-testid": "event-feed-item" },
+            h("span", { class: "log-time" }, "[" + new Date(e.timestamp).toLocaleTimeString("uk-UA") + "] "),
+            h("span", { class: "log-src" }, (EVENT_LABELS[e.type] || e.type) + ": "),
+            e.message)))
+        : h("div", { class: "empty", "data-testid": "event-feed-empty" }, "Подій ще не було.")),
+  ];
+}
+
 /* ------------------------------------------------------------ logs page -- */
 function renderLogs() {
   return [h("div", { class: "card" },
@@ -786,6 +931,7 @@ const PAGE_META = {
   emotions: ["Емоції", "Створення, редагування та тестування емоцій"],
   animations: ["Анімації", "Створення, редагування та тестування анімацій"],
   chat: ["Чат", "Тестовий діалог через повний AI-конвеєр"],
+  events: ["Події", "Симулятор подарунків, підписок і лайків — реакції до підключення TikTok"],
   logs: ["Логи", "Хронологія роботи агента"],
 };
 
@@ -810,6 +956,7 @@ function render() {
   else if (state.page === "emotions") content = renderEmotions();
   else if (state.page === "animations") content = renderAnimations();
   else if (state.page === "chat") content = renderChat();
+  else if (state.page === "events") content = renderEvents();
   else content = renderLogs();
 
   const main = h("main", { class: "main" },
@@ -824,7 +971,7 @@ function render() {
 }
 
 async function refresh() {
-  await Promise.all([loadStatus(), loadCharacters(), loadChat(), loadLogs()]);
+  await Promise.all([loadStatus(), loadCharacters(), loadChat(), loadLogs(), loadEvents()]);
   render();
 }
 

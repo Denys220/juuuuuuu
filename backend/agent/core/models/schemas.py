@@ -211,6 +211,30 @@ class TestReactionRequest(BaseModel):
     user_name: str = "Tester"
 
 
+class EventSimulateRequest(BaseModel):
+    event: Literal["chat_message", "follow", "like", "gift", "viewer_join", "keyword"]
+    user_name: str = "Viewer"
+    message: str = ""
+    gift: str = "Rose"
+
+
+class EventSimulateResponse(BaseModel):
+    event: str
+    user_name: str
+    trigger_text: str
+    handled: bool
+    reason: str = ""
+    cooldown_remaining: float = 0.0
+    configured_emotion: str = ""
+    configured_animation: str = ""
+    response: AIResponse | None = None
+    ai_status: str = "SKIPPED"
+    voice_status: str = "SKIPPED"
+    avatar_status: str = "SKIPPED"
+    state: str = "IDLE"
+    pipeline: list[PipelineStep] = Field(default_factory=list)
+
+
 class ServiceStatus(BaseModel):
     name: str
     status: str

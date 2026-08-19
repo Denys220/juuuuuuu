@@ -35,6 +35,22 @@ class Runtime:
         self.mock_voice = MockVoiceEngine()
         self.mock_avatar = MockAvatarController()
         self._ai_cache: dict[str, AIProvider] = {}
+        # (character_id, event) -> monotonic timestamp of the last handled reaction
+        self.event_cooldowns: dict[tuple[str, str], float] = {}
+
+    def cooldown_left(self, character_id: str, event: str, cooldown: int) -> float:
+        import time
+        if cooldown <= 0:
+            return 0.0
+        last = self.event_cooldowns.get((character_id, event))
+        if last is None:
+            return 0.0
+        left = cooldown - (time.monotonic() - last)
+        return round(left, 1) if left > 0 else 0.0
+
+    def mark_event(self, character_id: str, event: str) -> None:
+        import time
+        self.event_cooldowns[(character_id, event)] = time.monotonic()
 
     # --- provider selection -------------------------------------------------
     def ai_provider(self, character: Character) -> AIProvider:

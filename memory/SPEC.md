@@ -63,7 +63,27 @@ GET `/events`; GET/PUT `/settings`
 Дашборд (статуси + 5 тестових кнопок), Character Studio (8 табів: Основне,
 Особистість зі слайдерами, Backstory, Likes/Dislikes, Catchphrases,
 Поведінка та події, AI Settings, Prompt Editor), Voice Studio, Емоції, Анімації,
-Чат, Логи.
+Чат, **Події (симулятор)**, Логи.
+
+## Симулятор подій (сторінка «Події»)
+TikTok не підключений, але події проходять справжній шлях:
+`EventManager → налаштована реакція → Moderation-free trigger → AI Brain → аватар → голос → логи`.
+
+- `POST /api/events/simulate` з `{event, user_name, message, gift}`; типи:
+  `gift`, `follow`, `like`, `viewer_join`, `keyword`, `chat_message`
+  (невідомий тип → 422 через `Literal`).
+- Кожна подія перетворюється в текстовий тригер (напр. «Alex надіслав подарунок «Galaxy»!»),
+  який потрапляє в AI Brain, тому відповідь контекстна саме до події.
+- **`event_reactions` тепер справді застосовуються** (раніше лише зберігались):
+  налаштовані `emotion` та `animation` перекривають вибір моделі — у цьому суть редактора.
+- **Cooldown** дотримується через `runtime.event_cooldowns`; повторна подія в межах
+  вікна повертає `handled=false` з причиною і залишком часу, без виклику AI.
+- `response_enabled=false` → реакція лише емоцією/анімацією, без тексту й без AI.
+- Подія і відповідь пишуться в `conversation`, тому персонаж пам'ятає подарунки в чаті.
+- Кнопки блокуються під час обробки (`event-busy`), щоб клік не губився без фідбеку.
+- Дефолтні реакції Pixopia: gift→surprised/wave (10с), follow→happy/wave (5с),
+  like→happy/nod (15с), viewer_join→curious/look_at_camera (20с),
+  keyword→laughing/laugh (30с), chat_message→neutral/nod (0с).
 
 ## Як налаштування персонажа впливають на AI Brain
 - **Особистість (10 слайдерів)** — `describe_personality()` перетворює числа в
