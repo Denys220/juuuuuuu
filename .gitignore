@@ -26,3 +26,8 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+.env.*
+credentials.json
+*.pem
+*.key
+.credentials
