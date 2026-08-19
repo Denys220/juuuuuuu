@@ -1,0 +1,28 @@
+# secrets — never commit
+.env
+*.env
+!.env.example
+
+# database / runtime
+backend/data/
+*.db
+*.sqlite3
+logs/
+*.log
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# node
+node_modules/
+dist/
+.vite/
+
+# os / editor
+.DS_Store
+.idea/
+.vscode/
