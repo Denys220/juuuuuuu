@@ -227,12 +227,72 @@ class EventSimulateResponse(BaseModel):
     cooldown_remaining: float = 0.0
     configured_emotion: str = ""
     configured_animation: str = ""
+    viewer_note: str = ""
     response: AIResponse | None = None
     ai_status: str = "SKIPPED"
     voice_status: str = "SKIPPED"
     avatar_status: str = "SKIPPED"
     state: str = "IDLE"
     pipeline: list[PipelineStep] = Field(default_factory=list)
+
+
+class Viewer(BaseModel):
+    id: str
+    character_id: str
+    name: str
+    name_key: str
+    messages: int = 0
+    gifts: int = 0
+    likes: int = 0
+    follows: int = 0
+    joins: int = 0
+    last_gift: str = ""
+    notes: str = ""
+    first_seen: str
+    last_seen: str
+
+
+class ViewerSummary(BaseModel):
+    name: str
+    total: int
+    messages: int
+    gifts: int
+    likes: int
+    follows: int
+    joins: int
+    last_gift: str
+    is_regular: bool
+    first_seen: str
+    last_seen: str
+
+
+class QueueItem(BaseModel):
+    id: str
+    event: str
+    user_name: str
+    gift: str = ""
+    message: str = ""
+    status: Literal["pending", "processing", "done", "failed"] = "pending"
+    queued_at: str
+
+
+class EnqueueRequest(BaseModel):
+    event: Literal["chat_message", "follow", "like", "gift", "viewer_join", "keyword"]
+    user_name: str = "Viewer"
+    message: str = ""
+    gift: str = "Rose"
+
+
+class BurstRequest(BaseModel):
+    count: int = Field(default=6, ge=1, le=25)
+
+
+class QueueSnapshot(BaseModel):
+    processing: QueueItem | None = None
+    pending: list[QueueItem] = Field(default_factory=list)
+    pending_count: int = 0
+    results: list[EventSimulateResponse] = Field(default_factory=list)
+    worker_running: bool = False
 
 
 class ServiceStatus(BaseModel):

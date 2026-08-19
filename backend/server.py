@@ -11,6 +11,7 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 from agent.core.character.character_service import ensure_seed
+from agent.core.events.event_queue import event_queue
 from agent.database.db import init_db
 from agent.routers.api import router as agent_router
 
@@ -19,7 +20,9 @@ from agent.routers.api import router as agent_router
 async def lifespan(app: FastAPI):
     init_db()
     await ensure_seed()
+    event_queue.start()
     yield
+    await event_queue.stop()
 
 
 app = FastAPI(lifespan=lifespan, title="Autonomous AI Virtual Streamer — MVP1")

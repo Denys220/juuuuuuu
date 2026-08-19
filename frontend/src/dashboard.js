@@ -107,6 +107,9 @@ const state = {
   chat: [],
   logs: [],
   events: [],
+  queue: null,
+  queueTimer: null,
+  viewers: [],
   busy: false,
   lastReaction: null,
   lastEvent: null,
@@ -114,6 +117,7 @@ const state = {
   eventUser: "Alex",
   eventGift: "Rose",
   eventMessage: "аніме",
+  burstCount: 8,
 };
 
 const NAV = [
@@ -124,6 +128,7 @@ const NAV = [
   ["animations", "Анімації"],
   ["chat", "Чат"],
   ["events", "Події"],
+  ["viewers", "Глядачі"],
   ["logs", "Логи"],
 ];
 
@@ -137,8 +142,14 @@ async function loadCharacters() {
     state.characters = await api("/characters");
     const active = state.characters.find((c) => c.is_active) || state.characters[0];
     if (active) {
-      state.character = await api(`/characters/${active.id}`);
-      state.draft = JSON.parse(JSON.stringify(state.character));
+      const dirty = isDirty();
+      const fresh = await api(`/characters/${active.id}`);
+      const sameCharacter = state.draft && state.draft.id === fresh.id;
+      state.character = fresh;
+      // Never silently discard edits the user has not saved yet.
+      if (!dirty || !sameCharacter) {
+        state.draft = JSON.parse(JSON.stringify(fresh));
+      }
     }
   } catch { /* degrade to a partial page */ }
 }
@@ -153,6 +164,30 @@ async function loadLogs() {
 
 async function loadEvents() {
   try { state.events = await api("/events"); } catch { state.events = []; }
+}
+
+async function loadQueue() {
+  try { state.queue = await api("/events/queue"); } catch { state.queue = null; }
+}
+
+async function loadViewers() {
+  try { state.viewers = await api("/viewers"); } catch { state.viewers = []; }
+}
+
+/** While the queue is draining, poll so the dashboard shows it shrink live. */
+function ensureQueuePolling() {
+  if (state.queueTimer) return;
+  state.queueTimer = setInterval(async () => {
+    await Promise.all([loadQueue(), loadEvents(), loadViewers()]);
+    const q = state.queue;
+    const active = q && (q.pending_count > 0 || q.processing);
+    if (!active) {
+      clearInterval(state.queueTimer);
+      state.queueTimer = null;
+      await Promise.all([loadStatus(), loadLogs(), loadChat()]);
+    }
+    if (state.page === "events" || state.page === "viewers") render();
+  }, 1500);
 }
 
 async function saveCharacter(silent = false) {
@@ -798,47 +833,59 @@ function renderEvents() {
   const msgBox = h("input", { type: "text", "data-testid": "event-message-input", value: state.eventMessage,
     oninput: (e) => { state.eventMessage = e.target.value; } });
 
-  const r = state.lastEvent;
-  const result = state.busy
-    ? h("div", { class: "empty", "data-testid": "event-busy" }, "Обробляю подію — AI, аватар і голос у роботі…")
-    : r
-    ? h("div", {},
-        h("div", { class: "grid grid-3", "data-testid": "event-result" },
-          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ПОДІЯ"),
-            h("div", { class: "stat-value", "data-testid": "event-result-type" }, EVENT_LABELS[r.event] || r.event)),
-          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ТРИГЕР"),
-            h("div", { class: "stat-value", "data-testid": "event-result-trigger" }, r.trigger_text)),
-          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ОБРОБЛЕНО"),
-            h("div", { class: "stat-value" },
-              statusPill(r.handled ? "OK" : "SKIPPED", "event-result-handled"))),
-          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "EMOTION"),
-            h("div", { class: "stat-value", "data-testid": "event-result-emotion" },
-              r.handled ? r.response.emotion : (r.configured_emotion || "—"))),
-          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ANIMATION"),
-            h("div", { class: "stat-value", "data-testid": "event-result-animation" },
-              r.handled ? r.response.action : (r.configured_animation || "—"))),
-          h("div", { class: "stat" }, h("div", { class: "stat-label" }, "VOICE / AVATAR"),
-            h("div", { class: "stat-value" },
-              statusPill(r.voice_status, "event-result-voice"), " ",
-              statusPill(r.avatar_status, "event-result-avatar")))),
-        r.handled && r.response && r.response.text
-          ? h("div", { class: "bubble assistant", style: "margin-top:14px;max-width:100%" },
-              h("div", { class: "who" }, "ВІДПОВІДЬ ПЕРСОНАЖА"),
-              h("div", { "data-testid": "event-result-text" }, r.response.text))
-          : h("div", { class: "muted", style: "margin-top:12px", "data-testid": "event-result-reason" },
-              r.reason || "AI-відповідь для цієї події вимкнена (response_enabled = false)."))
-    : h("div", { class: "empty", "data-testid": "event-result" },
-        "Натисни будь-яку подію — реакція візьметься з налаштувань у Character Studio → «Поведінка та події».");
+  const q = state.queue;
+  const processing = q && q.processing;
+  const pendingCount = q ? q.pending_count : 0;
+  const results = q ? q.results : [];
+
+  const queueCard = h("div", { class: "card" },
+    h("h3", {}, "Черга подій"),
+    h("div", { class: "grid grid-3" },
+      h("div", { class: "stat" }, h("div", { class: "stat-label" }, "У ЧЕРЗІ"),
+        h("div", { class: "stat-value", "data-testid": "queue-pending-count" }, String(pendingCount))),
+      h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ОБРОБЛЯЄТЬСЯ"),
+        h("div", { class: "stat-value", "data-testid": "queue-processing" },
+          processing ? `${EVENT_LABELS[processing.event] || processing.event} · ${processing.user_name}` : "—")),
+      h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ВОРКЕР"),
+        h("div", { class: "stat-value" }, statusPill(q && q.worker_running ? "OK" : "OFFLINE", "queue-worker-status")))),
+    pendingCount
+      ? h("div", { style: "margin-top:14px" },
+          h("div", { class: "chips", "data-testid": "queue-list" },
+            q.pending.map((item, i) => h("span", { class: "chip", "data-testid": `queue-item-${i}` },
+              `${EVENT_LABELS[item.event] || item.event} · ${item.user_name}`))))
+      : h("div", { class: "muted", style: "margin-top:12px", "data-testid": "queue-empty" },
+          "Черга порожня — події обробляються одразу."),
+    h("div", { class: "btn-row", style: "margin-top:14px" },
+      h("button", { class: "btn danger", "data-testid": "queue-clear-button", onclick: async () => {
+        const res = await api("/events/queue", { method: "DELETE" });
+        await loadQueue(); render(); toast(res.message);
+      } }, "Очистити чергу")));
+
+  const resultsCard = h("div", { class: "card" },
+    h("h3", {}, "Оброблені реакції"),
+    results.length
+      ? h("div", { "data-testid": "queue-results" }, results.map((res, i) => h("div", {
+          class: "row-item", style: "grid-template-columns: 1fr 2.2fr", "data-testid": `queue-result-${i}`,
+        },
+          h("div", {},
+            h("div", { class: "stat-label" }, EVENT_LABELS[res.event] || res.event),
+            h("div", { style: "margin:6px 0" }, statusPill(res.handled ? "OK" : "SKIPPED", `queue-result-handled-${i}`)),
+            h("div", { class: "muted", "data-testid": `queue-result-viewer-${i}` }, res.viewer_note || ""),
+            h("div", { class: "muted" },
+              res.handled
+                ? `${res.response.emotion} / ${res.response.action}`
+                : (res.reason || ""))),
+          h("div", {},
+            h("div", { class: "muted", "data-testid": `queue-result-trigger-${i}` }, res.trigger_text),
+            res.handled && res.response && res.response.text
+              ? h("div", { style: "margin-top:8px", "data-testid": `queue-result-text-${i}` }, res.response.text)
+              : null))))
+      : h("div", { class: "empty", "data-testid": "queue-results-empty" },
+          "Ще нічого не оброблено. Натисни подію або «НАПЛИВ ГЛЯДАЧІВ»."));
 
   async function fire(eventType) {
-    if (state.busy) {
-      toast("Зачекай — попередня подія ще обробляється", true);
-      return;
-    }
-    state.busy = true;
-    render();
     try {
-      const res = await api("/events/simulate", {
+      await api("/events/enqueue", {
         method: "POST",
         body: JSON.stringify({
           event: eventType,
@@ -847,16 +894,27 @@ function renderEvents() {
           message: state.eventMessage || "",
         }),
       });
-      state.lastEvent = res;
-      state.busy = false;
-      await refresh();
-      toast(res.handled
-        ? `${EVENT_LABELS[eventType]} → ${res.response.emotion} / ${res.response.action}`
-        : res.reason, !res.handled);
-    } catch (e) {
-      state.busy = false;
+      await loadQueue();
       render();
+      ensureQueuePolling();
+      toast(`${EVENT_LABELS[eventType]} → у черзі`);
+    } catch (e) {
       toast("Помилка події: " + e.message, true);
+    }
+  }
+
+  async function burst() {
+    try {
+      await api("/events/burst", {
+        method: "POST",
+        body: JSON.stringify({ count: Number(state.burstCount) || 8 }),
+      });
+      await loadQueue();
+      render();
+      ensureQueuePolling();
+      toast(`Наплив глядачів: ${state.burstCount} подій у черзі`);
+    } catch (e) {
+      toast("Помилка напливу: " + e.message, true);
     }
   }
 
@@ -872,11 +930,21 @@ function renderEvents() {
         field("Текст / ключове слово", msgBox)),
       h("div", { class: "btn-row" },
         EVENT_BUTTONS.map(([id, label, cls]) => h("button", {
-          class: "btn " + cls, "data-testid": `event-fire-${id}`, disabled: state.busy,
+          class: "btn " + cls, "data-testid": `event-fire-${id}`,
           onclick: () => fire(id),
         }, label))),
-      h("div", { style: "margin-top:18px" }, result)),
+      h("div", { class: "btn-row", style: "margin-top:14px;align-items:flex-end" },
+        h("div", { style: "width:120px" },
+          field("Скільки подій", h("input", {
+            type: "number", min: 1, max: 25, value: state.burstCount,
+            "data-testid": "burst-count-input",
+            oninput: (e) => { state.burstCount = Number(e.target.value); },
+          }))),
+        h("button", { class: "btn violet", "data-testid": "burst-button", onclick: () => burst() },
+          "🌊 НАПЛИВ ГЛЯДАЧІВ"))),
 
+    queueCard,
+    resultsCard,
     h("div", { class: "card" },
       h("h3", {}, "Налаштовані реакції"),
       reactions.length
@@ -902,6 +970,60 @@ function renderEvents() {
             h("span", { class: "log-src" }, (EVENT_LABELS[e.type] || e.type) + ": "),
             e.message)))
         : h("div", { class: "empty", "data-testid": "event-feed-empty" }, "Подій ще не було.")),
+  ];
+}
+
+/* --------------------------------------------------------- viewers page -- */
+function renderViewers() {
+  const list = state.viewers;
+  const regulars = list.filter((v) => v.is_regular);
+
+  return [
+    h("div", { class: "card" },
+      h("h3", {}, "Пам'ять про глядачів"),
+      h("div", { class: "grid grid-3" },
+        h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ВСЬОГО ГЛЯДАЧІВ"),
+          h("div", { class: "stat-value", "data-testid": "viewers-total" }, String(list.length))),
+        h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ПОСТІЙНИХ"),
+          h("div", { class: "stat-value", "data-testid": "viewers-regulars" }, String(regulars.length))),
+        h("div", { class: "stat" }, h("div", { class: "stat-label" }, "ПОРІГ «ПОСТІЙНИЙ»"),
+          h("div", { class: "stat-value" }, "3 взаємодії"))),
+      h("div", { class: "muted", style: "margin-top:12px" },
+        "Персонаж отримує ці факти в системному промпті: постійних глядачів вітає на ім'я "
+        + "і згадує їхні подарунки, а новим представляється вперше. Дані переживають перезапуск.")),
+
+    h("div", { class: "card" },
+      h("h3", {}, "Профілі"),
+      list.length
+        ? h("table", { "data-testid": "viewers-table" },
+            h("thead", {}, h("tr", {},
+              h("th", {}, "Глядач"), h("th", {}, "Статус"), h("th", {}, "Разом"),
+              h("th", {}, "Подарунки"), h("th", {}, "Останній подарунок"),
+              h("th", {}, "Підписки"), h("th", {}, "Лайки"), h("th", {}, "Повідомлення"),
+              h("th", {}, "Останній раз"))),
+            h("tbody", {}, list.map((v, i) => h("tr", { "data-testid": `viewer-row-${i}` },
+              h("td", { "data-testid": `viewer-name-${i}` }, v.name),
+              h("td", {}, v.is_regular
+                ? h("span", { class: "pill ok", "data-testid": `viewer-regular-${i}` }, "ПОСТІЙНИЙ")
+                : h("span", { class: "muted" }, "новий")),
+              h("td", { "data-testid": `viewer-total-${i}` }, String(v.total)),
+              h("td", {}, String(v.gifts)),
+              h("td", {}, v.last_gift || "—"),
+              h("td", {}, String(v.follows)),
+              h("td", {}, String(v.likes)),
+              h("td", {}, String(v.messages)),
+              h("td", { class: "muted" }, new Date(v.last_seen).toLocaleTimeString("uk-UA"))))))
+        : h("div", { class: "empty", "data-testid": "viewers-empty" },
+            "Глядачів ще немає. Надішли подію на сторінці «Події» або напиши в чаті."),
+      h("div", { class: "btn-row", style: "margin-top:14px" },
+        h("button", { class: "btn", "data-testid": "viewers-refresh-button", onclick: async () => {
+          await loadViewers(); render(); toast("Оновлено");
+        } }, "Оновити"),
+        h("button", { class: "btn danger", "data-testid": "viewers-clear-button", onclick: async () => {
+          if (!confirm("Забути всіх глядачів? Персонаж більше не згадає їхні подарунки.")) return;
+          const res = await api("/viewers", { method: "DELETE" });
+          await loadViewers(); render(); toast(res.message);
+        } }, "Забути всіх"))),
   ];
 }
 
@@ -931,7 +1053,8 @@ const PAGE_META = {
   emotions: ["Емоції", "Створення, редагування та тестування емоцій"],
   animations: ["Анімації", "Створення, редагування та тестування анімацій"],
   chat: ["Чат", "Тестовий діалог через повний AI-конвеєр"],
-  events: ["Події", "Симулятор подарунків, підписок і лайків — реакції до підключення TikTok"],
+  events: ["Події", "Симулятор подарунків, підписок і лайків — з чергою для напливу глядачів"],
+  viewers: ["Глядачі", "Пам'ять про глядачів: подарунки, підписки та постійні гості"],
   logs: ["Логи", "Хронологія роботи агента"],
 };
 
@@ -946,7 +1069,12 @@ function render() {
     NAV.map(([id, label]) => h("button", {
       class: "nav-item" + (state.page === id ? " active" : ""),
       "data-testid": `nav-${id}`,
-      onclick: () => { state.page = id; render(); },
+      onclick: () => {
+        state.page = id;
+        render();
+        // Always land on fresh data instead of whatever the last page loaded.
+        refresh();
+      },
     }, label)));
 
   let content;
@@ -957,6 +1085,7 @@ function render() {
   else if (state.page === "animations") content = renderAnimations();
   else if (state.page === "chat") content = renderChat();
   else if (state.page === "events") content = renderEvents();
+  else if (state.page === "viewers") content = renderViewers();
   else content = renderLogs();
 
   const main = h("main", { class: "main" },
@@ -971,7 +1100,8 @@ function render() {
 }
 
 async function refresh() {
-  await Promise.all([loadStatus(), loadCharacters(), loadChat(), loadLogs(), loadEvents()]);
+  await Promise.all([loadStatus(), loadCharacters(), loadChat(), loadLogs(), loadEvents(),
+                     loadQueue(), loadViewers()]);
   render();
 }
 

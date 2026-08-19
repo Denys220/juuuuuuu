@@ -13,12 +13,15 @@ from agent.core.character import character_service as chars
 from agent.core.character.defaults import (
     DEFAULT_ANIMATIONS, DEFAULT_EMOTIONS, default_animations, default_emotions, default_prompts,
 )
+from agent.core.events.event_queue import event_queue
+from agent.core.events.event_service import EVENT_TRIGGERS, process_event
 from agent.core.logs import log
+from agent.core.memory import viewer_memory
 from agent.core.models.schemas import (
-    ActionResult, AIResponse, Character, CharacterBase, CharacterSummary, ChatRequest,
-    ChatResponse, ChatTurn, EventSimulateRequest, EventSimulateResponse, LogEntry,
-    PipelineStep, SettingsModel, StatusResponse, TestAvatarRequest,
-    TestReactionRequest, TestVoiceRequest,
+    ActionResult, AIResponse, BurstRequest, Character, CharacterBase, CharacterSummary,
+    ChatRequest, ChatResponse, ChatTurn, EnqueueRequest, EventSimulateRequest,
+    EventSimulateResponse, LogEntry, PipelineStep, QueueSnapshot, SettingsModel,
+    StatusResponse, TestAvatarRequest, TestReactionRequest, TestVoiceRequest, ViewerSummary,
 )
 from agent.core.moderation.moderation import moderate
 from agent.database.db import query
@@ -163,11 +166,15 @@ async def _run_turn(message: str, user_name: str) -> ChatResponse:
 
     await runtime.conversation.add(character.id, "user", user_name, check.text)
     await runtime.events.emit("chat_message", user=user_name, message=check.text)
+    viewer = await viewer_memory.record_interaction(character.id, user_name, "chat_message")
 
     runtime.state.set("THINKING")
     history = await runtime.conversation.history(character.id, character.ai_config.context_size)
     await log("AI", "generating response")
-    response, ai_status, detail = await runtime.brain(character).think(character, check.text, history)
+    response, ai_status, detail = await runtime.brain(character).think(
+        character, check.text, history,
+        extra_context=viewer_memory.build_viewer_context(viewer),
+    )
     await log("AI", f"emotion={response.emotion} action={response.action} [{ai_status}] {detail}")
 
     await runtime.conversation.add(
@@ -290,85 +297,80 @@ async def get_events() -> list[dict]:
     return list(runtime.events.recent)
 
 
-_EVENT_TRIGGERS = {
-    "gift": "{user} надіслав подарунок «{gift}»!",
-    "follow": "{user} щойно підписався на тебе!",
-    "like": "{user} поставив лайк твоєму стріму.",
-    "viewer_join": "{user} зайшов у твій стрім.",
-    "keyword": "{user} написав ключове слово: {message}",
-    "chat_message": "{user}: {message}",
-}
-
-
 @router.post("/events/simulate", response_model=EventSimulateResponse)
 async def simulate_event(payload: EventSimulateRequest) -> EventSimulateResponse:
-    """Fire a stream event through the configured Event Reactions (no TikTok needed)."""
+    """Fire a stream event immediately through the configured Event Reactions."""
     character = await _active_or_404()
-    runtime.autonomous.touch()
+    return await process_event(character, payload)
 
-    template = _EVENT_TRIGGERS.get(payload.event, "{user}: {message}")
-    trigger = template.format(
-        user=payload.user_name,
-        gift=payload.gift or "Rose",
-        message=payload.message or "…",
-    )
-    await log("EVENT", f"{payload.event} від {payload.user_name}: {trigger}")
-    await runtime.events.emit(
-        payload.event, user=payload.user_name, message=trigger,
-        metadata={"gift": payload.gift} if payload.event == "gift" else {},
-    )
 
-    reaction = next((r for r in character.event_reactions if r.event == payload.event), None)
-    if reaction is None:
-        await log("EVENT", f"{payload.event}: реакція не налаштована", level="WARN")
-        return EventSimulateResponse(
-            event=payload.event, user_name=payload.user_name, trigger_text=trigger,
-            handled=False, reason="Для цієї події не налаштовано реакцію в Character Studio",
-            state=runtime.state.state,
+@router.post("/events/enqueue", response_model=QueueSnapshot)
+async def enqueue_event(payload: EnqueueRequest) -> QueueSnapshot:
+    """Queue an event instead of blocking — the worker drains them one by one."""
+    await _active_or_404()
+    event_queue.start()
+    item = event_queue.enqueue(payload)
+    await log("EVENT", f"черга: додано {item.event} від {item.user_name}")
+    return event_queue.snapshot()
+
+
+@router.post("/events/burst", response_model=QueueSnapshot)
+async def burst_events(payload: BurstRequest) -> QueueSnapshot:
+    """Simulate a rush of viewers: many events queued at once."""
+    await _active_or_404()
+    event_queue.start()
+    names = ["Alex", "Nina", "Bob", "Kate", "Max", "Lena", "Yura", "Sofia"]
+    events = ["gift", "follow", "like", "viewer_join", "keyword", "chat_message"]
+    gifts = ["Rose", "Galaxy", "Comet", "Star", "Donut"]
+    for i in range(payload.count):
+        event = events[i % len(events)]
+        event_queue.enqueue(EnqueueRequest(
+            event=event,
+            user_name=names[i % len(names)],
+            gift=gifts[i % len(gifts)],
+            message="аніме" if event == "keyword" else "Привіт!",
+        ))
+    await log("EVENT", f"черга: наплив глядачів — {payload.count} подій")
+    return event_queue.snapshot()
+
+
+@router.get("/events/queue", response_model=QueueSnapshot)
+async def get_queue() -> QueueSnapshot:
+    return event_queue.snapshot()
+
+
+@router.delete("/events/queue", response_model=ActionResult)
+async def clear_queue() -> ActionResult:
+    removed = event_queue.clear()
+    await log("EVENT", f"черга: очищено ({removed} подій у черзі)")
+    return ActionResult(ok=True, message=f"Черга очищена ({removed} подій)")
+
+
+# --------------------------------------------------------------- viewers ----
+@router.get("/viewers", response_model=list[ViewerSummary])
+async def get_viewers() -> list[ViewerSummary]:
+    character = await chars.get_active()
+    if not character:
+        return []
+    viewers = await viewer_memory.list_viewers(character.id)
+    return [
+        ViewerSummary(
+            name=v.name, total=viewer_memory.total_interactions(v),
+            messages=v.messages, gifts=v.gifts, likes=v.likes, follows=v.follows,
+            joins=v.joins, last_gift=v.last_gift,
+            is_regular=viewer_memory.is_regular(v),
+            first_seen=v.first_seen, last_seen=v.last_seen,
         )
+        for v in viewers
+    ]
 
-    left = runtime.cooldown_left(character.id, payload.event, reaction.cooldown)
-    if left > 0:
-        await log("EVENT", f"{payload.event}: пропущено, cooldown {left}с", level="WARN")
-        return EventSimulateResponse(
-            event=payload.event, user_name=payload.user_name, trigger_text=trigger,
-            handled=False, reason=f"Cooldown: ще {left} с до наступної реакції",
-            cooldown_remaining=left, configured_emotion=reaction.emotion,
-            configured_animation=reaction.animation, state=runtime.state.state,
-        )
 
-    runtime.mark_event(character.id, payload.event)
-    ai_status = "SKIPPED"
-    detail = "response_enabled = false"
-
-    if reaction.response_enabled:
-        runtime.state.set("THINKING")
-        await runtime.conversation.add(character.id, "user", payload.user_name, trigger)
-        history = await runtime.conversation.history(character.id, character.ai_config.context_size)
-        response, ai_status, detail = await runtime.brain(character).think(character, trigger, history)
-    else:
-        response = AIResponse(text="", emotion=reaction.emotion, action=reaction.animation, duration=2)
-
-    # The configured reaction wins over the model's own pick — that is the point of the editor.
-    response = response.model_copy(update={
-        "emotion": reaction.emotion,
-        "action": reaction.animation,
-    })
-    if reaction.response_enabled and response.text:
-        await runtime.conversation.add(
-            character.id, "assistant", character.name, response.text,
-            response.emotion, response.action,
-        )
-    await log("AI", f"event={payload.event} emotion={response.emotion} action={response.action} [{ai_status}] {detail}")
-
-    voice_status, avatar_status, steps = await runtime.run_pipeline(character, response)
-    return EventSimulateResponse(
-        event=payload.event, user_name=payload.user_name, trigger_text=trigger,
-        handled=True, configured_emotion=reaction.emotion,
-        configured_animation=reaction.animation, response=response,
-        ai_status=ai_status, voice_status=voice_status, avatar_status=avatar_status,
-        state=runtime.state.state, pipeline=steps,
-    )
+@router.delete("/viewers", response_model=ActionResult)
+async def clear_viewers() -> ActionResult:
+    character = await _active_or_404()
+    await query("DELETE FROM viewers WHERE character_id = ?", (character.id,))
+    await log("MEMORY", "Пам'ять про глядачів очищено")
+    return ActionResult(ok=True, message="Пам'ять про глядачів очищено")
 
 
 @router.get("/settings", response_model=SettingsModel)

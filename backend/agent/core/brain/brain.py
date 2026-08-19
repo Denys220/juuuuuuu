@@ -38,7 +38,7 @@ def describe_personality(p) -> str:
     return "\n".join(lines)
 
 
-def build_system_prompt(character: Character) -> str:
+def build_system_prompt(character: Character, extra_context: str = "") -> str:
     p = character.personality
     prompts = character.prompt_config
     traits = describe_personality(p)
@@ -71,6 +71,8 @@ def build_system_prompt(character: Character) -> str:
     phrase = pick_catchphrase(character)
     if phrase:
         parts.append(f"Можеш природно вплести свою фразу: «{phrase}»")
+    if extra_context:
+        parts.append("\n" + extra_context)
     return "\n".join(x for x in parts if x and x.strip())
 
 
@@ -137,9 +139,10 @@ class Brain:
         self.provider = provider
         self.fallback = fallback
 
-    async def think(self, character: Character, message: str, history: list[dict]) -> tuple[AIResponse, str, str]:
+    async def think(self, character: Character, message: str, history: list[dict],
+                    extra_context: str = "") -> tuple[AIResponse, str, str]:
         """Return (response, ai_status, detail)."""
-        system_prompt = build_system_prompt(character)
+        system_prompt = build_system_prompt(character, extra_context)
         cfg = character.ai_config
         params = {
             "session_id": character.id,

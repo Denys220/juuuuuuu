@@ -61,6 +61,23 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS viewers (
+    id TEXT PRIMARY KEY,
+    character_id TEXT,
+    name TEXT,
+    name_key TEXT,
+    messages INTEGER DEFAULT 0,
+    gifts INTEGER DEFAULT 0,
+    likes INTEGER DEFAULT 0,
+    follows INTEGER DEFAULT 0,
+    joins INTEGER DEFAULT 0,
+    last_gift TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    first_seen TEXT,
+    last_seen TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_viewers_character_name
+    ON viewers (character_id, name_key);
 """
 
 
