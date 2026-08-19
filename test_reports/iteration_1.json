@@ -1,0 +1,89 @@
+{
+  "iteration": 1,
+  "mode": "generate",
+  "summary": "All 8 acceptance criteria verified: 6 backend tests (in 3 files) + 8 browser checks, all passing. Both reported bugs (dashboard.js parse error, TEST FULL REACTION panel wiped by refresh) confirmed fixed.",
+  "passed": 11,
+  "failed": 0,
+  "bugs": [],
+  "action_items": [],
+  "retest_needed": false,
+  "checks": [
+    {
+      "criterion": "Dashboard loads without any JS parse/console error (the reported bug)",
+      "name": "dashboard-loads-clean",
+      "lane": "browser",
+      "status": "passed",
+      "evidence": "Navigated to https://ai-brain-studio.preview.emergentagent.com/, sidebar + page-title 'Дашборд' visible, current-character shows 'Pixopia', console_errors: []"
+    },
+    {
+      "criterion": "Service status cards show honest non-faked states",
+      "name": "service-status-cards-honest",
+      "lane": "browser",
+      "status": "passed",
+      "evidence": "service-status-ai=CONNECTED, service-status-voice=MOCK, service-status-avatar=MOCK, service-status-obs=MOCK, service-status-tiktok=NOT CONFIGURED. Cross-checked via GET /api/status (200) returning identical values."
+    },
+    {
+      "criterion": "TEST FULL REACTION shows the result AND it survives the automatic refresh (the second fixed bug)",
+      "name": "test-full-reaction-survives-refresh",
+      "lane": "browser",
+      "status": "passed",
+      "evidence": "Clicked test-full-reaction-button; reaction-user/text/emotion/action/voice/avatar all populated. Clicked refresh-button (the same refresh() path triggered by the auto-refresh), waited 3.5s: all six fields still visible with identical reaction-text content."
+    },
+    {
+      "criterion": "Chat runs the full pipeline and shows emotion + action",
+      "name": "chat-pipeline-shows-emotion-action",
+      "lane": "browser",
+      "status": "passed",
+      "evidence": "Typed message in chat-input, clicked chat-send-button. chat-message-user and chat-message-assistant bubbles appeared; assistant bubble contained non-empty text plus 'emotion:' and 'action:' labels."
+    },
+    {
+      "criterion": "Chat runs the full pipeline and shows emotion + action (API)",
+      "name": "test_tscheck_chat_pipeline.py::test_chat_returns_emotion_and_action",
+      "lane": "backend",
+      "status": "passed",
+      "evidence": "POST /api/chat -> 200, response.text non-empty, response.emotion/action present; GET /api/logs -> 200 contains USER and AI sources."
+    },
+    {
+      "criterion": "Character edits persist across a page reload (SQLite persistence)",
+      "name": "character-personality-persists-reload",
+      "lane": "browser",
+      "status": "passed",
+      "evidence": "Created fixture character 'tscheck-persist-char' via API, activated it, set slider-humor to 88 on char-tab-personality, saved, reloaded page from scratch, reopened tab: slider-value-humor read '88'. Cleanup reactivated Pixopia and deleted the fixture character."
+    },
+    {
+      "criterion": "Character edits persist across a page reload (SQLite persistence) (API)",
+      "name": "test_tscheck_character_persistence.py::test_personality_and_lists_persist_after_update",
+      "lane": "backend",
+      "status": "passed",
+      "evidence": "POST /characters (fixture tscheck-char-persist) -> 200; PUT /characters/{id} with humor=88, likes/catchphrases/emotion_config/animation_config -> 200; GET /characters/{id} -> 200 shows all values persisted. Fixture deleted after test."
+    },
+    {
+      "criterion": "Likes, catchphrase, emotion and animation can be added and saved",
+      "name": "character-likes-catchphrase-emotion-animation-add",
+      "lane": "browser",
+      "status": "passed",
+      "evidence": "Fixture character; added like 'tscheck-liked-thing' via likes-input+Enter -> appeared in likes-list; add-catchphrase-button increased catchphrase-row count by 1 and was saved; nav-emotions add-emotion-button + save-emotions-button and nav-animations add-animation-button + save-animations-button each increased row count by 1. Verified persistence via GET /api/characters/{id}. Cleanup reactivated Pixopia and deleted fixture."
+    },
+    {
+      "criterion": "TEST buttons for emotion, animation and voice respond",
+      "name": "test-buttons-emotion-animation-voice",
+      "lane": "browser",
+      "status": "passed",
+      "evidence": "emotion-test-0 and animation-test-0 each raised a toast containing 'AVATAR: MOCK'; on nav-voice, voice-test-button set voice-test-status to contain 'MOCK'."
+    },
+    {
+      "criterion": "TEST buttons for emotion, animation and voice respond (API)",
+      "name": "test_tscheck_voice_avatar_mock.py::test_voice_test_endpoint_reports_mock / test_avatar_test_endpoint_reports_mock",
+      "lane": "backend",
+      "status": "passed",
+      "evidence": "POST /api/test/voice -> 200, message contains 'MOCK'; POST /api/test/avatar -> 200, message contains 'MOCK'."
+    },
+    {
+      "criterion": "Logs page lists pipeline activity",
+      "name": "logs-page-lists-pipeline-activity",
+      "lane": "browser",
+      "status": "passed",
+      "evidence": "After POST /api/chat and POST /api/test/reaction, nav-logs showed >1 log-line entries whose combined text contained USER, AI, AVATAR and VOICE sources."
+    }
+  ]
+}
