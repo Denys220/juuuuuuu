@@ -41,15 +41,42 @@ class OpenAIProvider(AIProvider):
             f"Попередній діалог:\n{transcript}\nНове повідомлення:\n{user_message}"
         )
 
-        chat = LlmChat(
-            api_key=self.api_key,
-            session_id=kwargs.get("session_id") or str(uuid.uuid4()),
-            system_message=system_prompt,
-        ).with_model(self.provider, self.model)
-        try:
-            reply = await chat.send_message(UserMessage(text=prompt))
-            self.last_error = ""
-            return reply if isinstance(reply, str) else str(reply)
-        except Exception as exc:  # noqa: BLE001 - surfaced as AI OFFLINE, never a crash
-            self.last_error = str(exc)[:200]
-            raise
+        def build_chat(with_params: bool):
+            chat = LlmChat(
+                api_key=self.api_key,
+                session_id=kwargs.get("session_id") or str(uuid.uuid4()),
+                system_message=system_prompt,
+            ).with_model(self.provider, self.model)
+            if not with_params or not params:
+                return chat
+            try:
+                return chat.with_params(**params)
+            except Exception:  # noqa: BLE001
+                return chat
+
+        # Character AI settings must actually reach the model, not just the prompt.
+        params: dict = {}
+        if kwargs.get("temperature") is not None:
+            params["temperature"] = float(kwargs["temperature"])
+        if kwargs.get("max_tokens"):
+            params["max_tokens"] = int(kwargs["max_tokens"])
+        if kwargs.get("top_p") is not None:
+            params["top_p"] = float(kwargs["top_p"])
+
+        for use_params in (True, False):
+            try:
+                reply = await build_chat(use_params).send_message(UserMessage(text=prompt))
+                self.last_error = ""
+                return reply if isinstance(reply, str) else str(reply)
+            except Exception as exc:  # noqa: BLE001 - surfaced as AI OFFLINE, never a crash
+                message = str(exc)
+                unsupported = (
+                    "does not support parameters" in message
+                    or "UnsupportedParamsError" in message
+                    or "Unrecognized request argument" in message
+                )
+                # A model that rejects a tuning param must not cost us the turn.
+                if use_params and params and unsupported:
+                    continue
+                self.last_error = message[:200]
+                raise

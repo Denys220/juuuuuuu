@@ -65,6 +65,31 @@ GET `/events`; GET/PUT `/settings`
 Поведінка та події, AI Settings, Prompt Editor), Voice Studio, Емоції, Анімації,
 Чат, Логи.
 
+## Як налаштування персонажа впливають на AI Brain
+- **Особистість (10 слайдерів)** — `describe_personality()` перетворює числа в
+  словесні інструкції поведінки («sarcasm 88/100: виразно саркастична…»), які
+  йдуть у системний промпт, а не сирі цифри.
+- **ai_config.temperature / max_response_length** — реально передаються в модель
+  через `LlmChat.with_params()`. Якщо модель відхиляє параметр
+  (напр. `top_p` для gpt-5.4), провайдер автоматично повторює запит без параметрів,
+  тому хід ніколи не втрачається і `ai_status` лишається `OK`.
+- **max_response_length** додатково жорстко обрізає відповідь по межі речення.
+- **creativity** — переноситься в промпт як рівень нестандартності формулювань.
+- **emotion_config / animation_config** — список допустимих значень для
+  `emotion` та `action`; усе поза списком нормалізується до `neutral` / `idle`.
+- **backstory, likes, dislikes, speaking_style, custom_instructions, catchphrases**
+  (з probability + cooldown, щоб фраза не повторювалась) — усе в системному промпті.
+
+## Збереження та валідація в UI
+- Спільний save bar на сторінках Character Studio / Voice Studio / Емоції / Анімації:
+  бейдж `НЕЗБЕРЕЖЕНО` / `ЗБЕРЕЖЕНО` (testid `unsaved-badge` / `saved-badge`),
+  повідомлення `<save-testid>-message`, кнопка «Скасувати зміни».
+- `markDirty()` оновлює бейдж без повного перерендеру, щоб не втрачати фокус поля.
+- `validateDraft()` блокує збереження і показує конкретні помилки: порожнє ім'я,
+  порожні або дубльовані назви емоцій/анімацій, `duration <= 0`, від'ємні
+  priority/cooldown, intensity поза 0-100, ймовірність catchphrase поза 0-100,
+  temperature поза 0-2, max_response_length < 40, некоректні швидкість/гучність/pitch.
+
 ## Seed-дані (створюються автоматично при першому старті)
 - Персонаж **Pixopia**, `is_active = true`
 - 12 емоцій: neutral, happy, sad, angry, surprised, embarrassed, laughing, curious,

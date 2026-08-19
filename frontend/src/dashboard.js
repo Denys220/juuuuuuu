@@ -50,21 +50,36 @@ function field(labelText, control) {
   return h("label", { class: "field" }, h("span", {}, labelText), control);
 }
 
+/** Refresh the dirty badge in place — a full re-render would steal input focus. */
+function markDirty() {
+  const badge = document.querySelector('[data-testid="unsaved-badge"], [data-testid="saved-badge"]');
+  const dirty = isDirty();
+  if (badge) {
+    badge.setAttribute("data-testid", dirty ? "unsaved-badge" : "saved-badge");
+    badge.className = dirty ? "pill mock" : "pill ok";
+    badge.textContent = dirty ? "НЕЗБЕРЕЖЕНО" : "ЗБЕРЕЖЕНО";
+  }
+  for (const msg of document.querySelectorAll('[data-testid$="-button-message"]')) {
+    msg.className = "muted";
+    msg.textContent = dirty ? "Є незбережені зміни." : "Усі зміни збережені в SQLite.";
+  }
+}
+
 function input(testid, value, onInput, type = "text") {
   return h("input", {
     type, value: value ?? "", "data-testid": testid,
-    oninput: (e) => onInput(type === "number" ? Number(e.target.value) : e.target.value),
+    oninput: (e) => { onInput(type === "number" ? Number(e.target.value) : e.target.value); markDirty(); },
   });
 }
 
 function textarea(testid, value, onInput, rows = 4) {
-  const el = h("textarea", { rows, "data-testid": testid, oninput: (e) => onInput(e.target.value) });
+  const el = h("textarea", { rows, "data-testid": testid, oninput: (e) => { onInput(e.target.value); markDirty(); } });
   el.value = value ?? "";
   return el;
 }
 
 function select(testid, value, options, onChange) {
-  const el = h("select", { "data-testid": testid, onchange: (e) => onChange(e.target.value) },
+  const el = h("select", { "data-testid": testid, onchange: (e) => { onChange(e.target.value); markDirty(); } },
     options.map((o) => h("option", { value: o, selected: o === value }, o)));
   el.value = value;
   return el;
@@ -76,7 +91,7 @@ function slider(name, label, value, onChange) {
     h("span", {}, label),
     h("input", {
       type: "range", min: 0, max: 100, value, "data-testid": `slider-${name}`,
-      oninput: (e) => { out.textContent = e.target.value; onChange(Number(e.target.value)); },
+      oninput: (e) => { out.textContent = e.target.value; onChange(Number(e.target.value)); markDirty(); },
     }),
     out);
 }
@@ -140,6 +155,109 @@ async function saveCharacter(silent = false) {
   state.draft = JSON.parse(JSON.stringify(saved));
   if (!silent) toast("Персонажа збережено");
   await loadStatus();
+}
+
+/* ------------------------------------------------- validation + save bar -- */
+function isDirty() {
+  if (!state.draft || !state.character) return false;
+  return JSON.stringify(state.draft) !== JSON.stringify(state.character);
+}
+
+function validateDraft() {
+  const d = state.draft;
+  const errors = [];
+  if (!d) return ["Немає персонажа"];
+  if (!String(d.name || "").trim()) errors.push("Ім'я персонажа не може бути порожнім");
+
+  const checkList = (list, label, testids) => {
+    const seen = new Set();
+    list.forEach((item, i) => {
+      const name = String(item.name || "").trim();
+      if (!name) errors.push(`${label} #${i + 1}: назва порожня`);
+      else if (seen.has(name.toLowerCase())) errors.push(`${label} «${name}»: назва дублюється`);
+      else seen.add(name.toLowerCase());
+      if (Number(item.duration) <= 0) errors.push(`${label} «${name || i + 1}»: duration має бути > 0`);
+      if (Number(item.priority) < 0) errors.push(`${label} «${name || i + 1}»: priority не може бути < 0`);
+      if (Number(item.cooldown) < 0) errors.push(`${label} «${name || i + 1}»: cooldown не може бути < 0`);
+      if (testids === "emotion" && (Number(item.intensity) < 0 || Number(item.intensity) > 100)) {
+        errors.push(`Емоція «${name || i + 1}»: intensity має бути 0-100`);
+      }
+    });
+    if (!list.length) errors.push(`${label}: потрібен хоча б один елемент`);
+  };
+  checkList(d.emotion_config, "Емоція", "emotion");
+  checkList(d.animation_config, "Анімація", "animation");
+
+  d.catchphrases.forEach((cp, i) => {
+    if (!String(cp.text || "").trim()) errors.push(`Catchphrase #${i + 1}: текст порожній`);
+    if (Number(cp.probability) < 0 || Number(cp.probability) > 100) {
+      errors.push(`Catchphrase #${i + 1}: ймовірність має бути 0-100`);
+    }
+    if (Number(cp.cooldown) < 0) errors.push(`Catchphrase #${i + 1}: cooldown не може бути < 0`);
+  });
+
+  const a = d.ai_config;
+  if (Number(a.temperature) < 0 || Number(a.temperature) > 2) errors.push("AI temperature має бути 0-2");
+  if (Number(a.max_response_length) < 40) errors.push("Max response length має бути ≥ 40");
+  if (Number(a.context_size) < 1) errors.push("Context size має бути ≥ 1");
+
+  const v = d.voice_config;
+  if (Number(v.speed) <= 0 || Number(v.speed) > 3) errors.push("Швидкість голосу має бути 0.1-3");
+  if (Number(v.volume) < 0 || Number(v.volume) > 100) errors.push("Гучність має бути 0-100");
+  if (Number(v.pitch) < -50 || Number(v.pitch) > 50) errors.push("Pitch має бути -50..50");
+  if (!String(v.voice || "").trim()) errors.push("Назва голосу не може бути порожньою");
+  return errors;
+}
+
+/** Save row shared by every editor page: dirty badge, validation, clear messages. */
+function saveBar(saveTestId, label = "ЗБЕРЕГТИ") {
+  const dirty = isDirty();
+  const status = h("div", { class: "muted", "data-testid": `${saveTestId}-message`, style: "margin-top:10px" },
+    dirty ? "Є незбережені зміни." : "Усі зміни збережені в SQLite.");
+
+  const btn = h("button", { class: "btn primary", "data-testid": saveTestId }, label);
+  btn.addEventListener("click", async () => {
+    const errors = validateDraft();
+    if (errors.length) {
+      status.className = "error-text";
+      status.replaceChildren(h("strong", {}, "Не збережено — виправ помилки:"),
+        h("ul", { style: "margin:6px 0 0 18px" }, errors.slice(0, 6).map((e) => h("li", {}, e))));
+      toast(errors[0], true);
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await saveCharacter(true);
+      toast("Збережено ✓ Налаштування застосовані до AI Brain");
+      render();
+    } catch (e) {
+      status.className = "error-text";
+      status.textContent = "Помилка збереження: " + e.message;
+      toast("Помилка збереження: " + e.message, true);
+      btn.disabled = false;
+    }
+  });
+
+  return h("div", {},
+    h("div", { class: "btn-row", style: "margin-top:18px" },
+      btn,
+      h("button", { class: "btn", "data-testid": `${saveTestId}-revert`, onclick: () => {
+        state.draft = JSON.parse(JSON.stringify(state.character));
+        render(); toast("Зміни скасовано");
+      } }, "Скасувати зміни"),
+      dirty
+        ? h("span", { class: "pill mock", "data-testid": "unsaved-badge" }, "НЕЗБЕРЕЖЕНО")
+        : h("span", { class: "pill ok", "data-testid": "saved-badge" }, "ЗБЕРЕЖЕНО")),
+    status);
+}
+
+function checkbox(testid, checked, labelText, onChange) {
+  const box = h("input", {
+    type: "checkbox", "data-testid": testid,
+    onchange: (e) => { onChange(e.target.checked); markDirty(); },
+  });
+  box.checked = !!checked;
+  return h("label", { class: "field checkbox-field" }, box, h("span", {}, labelText));
 }
 
 /* ----------------------------------------------------------- dashboard -- */
@@ -471,13 +589,7 @@ function renderCharacter() {
     h("div", { class: "card" },
       h("h3", {}, `Редагування: ${d.name}`),
       tabs, body,
-      h("div", { class: "btn-row", style: "margin-top:18px" },
-        h("button", { class: "btn primary", "data-testid": "save-character-button", onclick: async () => {
-          try { await saveCharacter(); render(); } catch (e) { toast("Помилка збереження: " + e.message, true); }
-        } }, "ЗБЕРЕГТИ"),
-        h("button", { class: "btn", "data-testid": "revert-character-button", onclick: () => {
-          state.draft = JSON.parse(JSON.stringify(state.character)); render(); toast("Зміни скасовано");
-        } }, "Скасувати зміни"))),
+      saveBar("save-character-button")),
   ];
 }
 
@@ -502,11 +614,14 @@ function renderVoice() {
           field("Speed", input("voice-speed-input", v.speed, (x) => { v.speed = x; }, "number")),
           field("Pitch", input("voice-pitch-input", v.pitch, (x) => { v.pitch = x; }, "number")),
           field("Volume", input("voice-volume-input", v.volume, (x) => { v.volume = x; }, "number")),
-          field("Emotion", input("voice-emotion-input", v.emotion, (x) => { v.emotion = x; })))),
-      h("div", { class: "btn-row" },
-        h("button", { class: "btn primary", "data-testid": "save-voice-button", onclick: async () => {
-          try { await saveCharacter(); render(); } catch (e) { toast("Помилка: " + e.message, true); }
-        } }, "ЗБЕРЕГТИ ГОЛОС"))),
+          field("Emotion", input("voice-emotion-input", v.emotion, (x) => { v.emotion = x; })),
+          checkbox("voice-ssml-toggle", v.ssml_enabled, "Використовувати SSML (prosody: speed/pitch/volume)",
+            (x) => { v.ssml_enabled = x; }))),
+      h("div", { class: "muted" },
+        v.provider === "azure"
+          ? "Provider = azure: справжній синтез працюватиме лише після додавання AZURE_SPEECH_KEY та AZURE_SPEECH_REGION у backend/.env. Без ключа автоматично використовується Mock Mode."
+          : "Provider = mock: аудіо не генерується, повертається лише симульована тривалість."),
+      saveBar("save-voice-button", "ЗБЕРЕГТИ ГОЛОС")),
     h("div", { class: "card" },
       h("h3", {}, "Тест голосу"),
       field("Текст", testText),
@@ -552,10 +667,8 @@ function renderEmotions() {
       h("button", { class: "btn", "data-testid": "add-emotion-button", onclick: () => {
         d.emotion_config.push({ id: crypto.randomUUID(), name: "new_emotion", intensity: 50, duration: 2, priority: 5, cooldown: 0, vts_hotkey: "", animation: animations[0] || "idle" });
         render();
-      } }, "+ Створити емоцію"),
-      h("button", { class: "btn primary", "data-testid": "save-emotions-button", onclick: async () => {
-        try { await saveCharacter(); render(); } catch (e) { toast("Помилка: " + e.message, true); }
-      } }, "ЗБЕРЕГТИ")))];
+      } }, "+ Створити емоцію")),
+    saveBar("save-emotions-button"))];
 }
 
 function renderAnimations() {
@@ -583,10 +696,8 @@ function renderAnimations() {
       h("button", { class: "btn", "data-testid": "add-animation-button", onclick: () => {
         d.animation_config.push({ id: crypto.randomUUID(), name: "new_animation", duration: 2, hotkey: "", priority: 5, cooldown: 0 });
         render();
-      } }, "+ Створити анімацію"),
-      h("button", { class: "btn primary", "data-testid": "save-animations-button", onclick: async () => {
-        try { await saveCharacter(); render(); } catch (e) { toast("Помилка: " + e.message, true); }
-      } }, "ЗБЕРЕГТИ")))];
+      } }, "+ Створити анімацію")),
+    saveBar("save-animations-button"))];
 }
 
 /* ------------------------------------------------------------ chat page -- */

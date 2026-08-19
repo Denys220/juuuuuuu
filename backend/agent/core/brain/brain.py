@@ -12,17 +12,43 @@ from agent.providers.ai.base import AIProvider
 _catchphrase_last_used: dict[str, float] = {}
 
 
+_TRAIT_LABELS: dict[str, tuple[str, str, str]] = {
+    # key: (низький 0-33, середній 34-66, високий 67-100)
+    "confidence": ("невпевнена, обережна в оцінках", "спокійно впевнена", "дуже впевнена, говорить прямо"),
+    "friendliness": ("холодна, стримана", "приязна", "дуже тепла й відкрита до глядача"),
+    "humor": ("серйозна, майже без жартів", "інколи жартує", "жартує часто й влучно"),
+    "sarcasm": ("без сарказму", "легкий сарказм", "виразно саркастична, любить шпильки"),
+    "energy": ("спокійна, розмірена", "врівноважена за темпом", "дуже енергійна, емоційний темп"),
+    "curiosity": ("рідко перепитує", "цікавиться співрозмовником", "постійно ставить питання й досліджує"),
+    "emotionality": ("майже не показує емоцій", "помірно емоційна", "яскраво реагує емоційно"),
+    "mystery": ("говорить прямо і відкрито", "інколи недоговорює", "загадкова, залишає недомовки"),
+    "playfulness": ("серйозна у взаємодії", "інколи грайлива", "дуже грайлива, любить піддразнювати"),
+    "patience": ("швидко втрачає терпіння", "терпляча в межах норми", "дуже терпляча й витримана"),
+}
+
+
+def describe_personality(p) -> str:
+    lines = []
+    for key, value in p.model_dump().items():
+        labels = _TRAIT_LABELS.get(key)
+        if not labels:
+            continue
+        tier = labels[0] if value <= 33 else (labels[1] if value <= 66 else labels[2])
+        lines.append(f"- {key} ({value}/100): {tier}")
+    return "\n".join(lines)
+
+
 def build_system_prompt(character: Character) -> str:
     p = character.personality
     prompts = character.prompt_config
-    traits = ", ".join(f"{k}={v}" for k, v in p.model_dump().items())
+    traits = describe_personality(p)
     emotions = ", ".join(e.name for e in character.emotion_config) or "neutral"
     animations = ", ".join(a.name for a in character.animation_config) or "idle"
     parts = [
         prompts.system_prompt,
         f"\nІМ'Я: {character.name}",
         f"ОПИС: {character.description}",
-        f"ХАРАКТЕР (0-100): {traits}",
+        f"ХАРАКТЕР — тримайся цих рис у КОЖНІЙ відповіді:\n{traits}",
         f"СТИЛЬ МОВЛЕННЯ: {character.speaking_style}",
         f"BACKSTORY: {character.backstory}",
         f"ПОДОБАЄТЬСЯ: {', '.join(character.likes) or '—'}",
@@ -35,6 +61,12 @@ def build_system_prompt(character: Character) -> str:
         f"\nДОСТУПНІ ЕМОЦІЇ (обери рівно одну): {emotions}",
         f"ДОСТУПНІ ДІЇ/АНІМАЦІЇ (обери рівно одну): {animations}",
         f"МАКСИМАЛЬНА ДОВЖИНА ВІДПОВІДІ: {character.ai_config.max_response_length} символів.",
+        f"РІВЕНЬ КРЕАТИВНОСТІ: {character.ai_config.creativity}/100 — "
+        + ("тримайся звичних, передбачуваних формулювань."
+           if character.ai_config.creativity <= 33 else
+           "балансуй між звичним і неочікуваним."
+           if character.ai_config.creativity <= 66 else
+           "дозволяй собі неочікувані образи, метафори та несподівані повороти."),
     ]
     phrase = pick_catchphrase(character)
     if phrase:
@@ -83,8 +115,15 @@ def _coerce(data: dict, character: Character) -> AIResponse:
         duration = float(data.get("duration") or 2)
     except (TypeError, ValueError):
         duration = 2.0
+    text = str(data.get("text") or "").strip() or "…"
+    # The character's max_response_length is enforced, not merely suggested.
+    limit = max(40, int(character.ai_config.max_response_length or 300))
+    if len(text) > limit:
+        cut = text[:limit]
+        stop = max(cut.rfind("."), cut.rfind("!"), cut.rfind("?"))
+        text = (cut[: stop + 1] if stop > limit * 0.5 else cut.rstrip()) + ("" if stop > limit * 0.5 else "…")
     return AIResponse(
-        text=str(data.get("text") or "").strip() or "…",
+        text=text,
         emotion=emotion if emotion in emotions else "neutral",
         action=action if action in animations else "idle",
         duration=max(0.5, min(duration, 15.0)),
@@ -101,11 +140,17 @@ class Brain:
     async def think(self, character: Character, message: str, history: list[dict]) -> tuple[AIResponse, str, str]:
         """Return (response, ai_status, detail)."""
         system_prompt = build_system_prompt(character)
+        cfg = character.ai_config
+        params = {
+            "session_id": character.id,
+            "temperature": cfg.temperature,
+            "max_tokens": max(64, int(cfg.max_response_length * 2)),
+        }
         attempts = [message, message + "\n\n(Відповідай ЛИШЕ валідним JSON з ключами text, emotion, action, duration.)"]
         for attempt in attempts:
             try:
                 raw = await self.provider.generate_response(
-                    system_prompt, attempt, history, session_id=character.id
+                    system_prompt, attempt, history, **params
                 )
             except Exception as exc:  # noqa: BLE001 - degrade, never crash
                 return await self._fallback(character, message, history, f"AI помилка: {str(exc)[:120]}")
